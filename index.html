@@ -247,7 +247,7 @@
 
     <div class="field">
       <label for="promptFile">Prompt file</label>
-      <input id="promptFile" type="file" accept=".txt,.csv,text/plain,text/csv">
+      <input id="promptFile" type="file" accept=".txt,.csv,.jpg,.jpeg,.png,text/plain,text/csv,image/jpeg,image/png">
     </div>
 
     <div class="field">
@@ -288,6 +288,9 @@
     const statusEl = document.getElementById("status");
     const resultsEl = document.getElementById("results");
 
+    const DEFAULT_IMAGE_PROMPT = "Transcribe this image as accurately as you can.";
+    const TEXT_MODEL_PLACEHOLDER = "qwen3.5-0.8b (LM Studio), gemini-2.5-flash (Google AI Studio), meta-llama/llama-3.3-70b-instruct:free (OpenRouter)";
+    const IMAGE_MODEL_PLACEHOLDER = "qwen2.5-vl-7b (LM Studio, if loaded), qwen/qwen2.5-vl-72b-instruct:free (OpenRouter)";
     const MAX_RATE_LIMIT_RETRIES = 5;
     const FALLBACK_RATE_LIMIT_DELAYS_MS = [1000, 2000, 4000, 8000, 12000];
 
@@ -319,11 +322,30 @@
       });
     }
 
+    function readFileAsDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Could not read the selected image file."));
+        reader.readAsDataURL(file);
+      });
+    }
+
     function getPromptsFromText(text) {
       return text
         .split(/\n/)
         .map((line) => line.endsWith("\r") ? line.slice(0, -1) : line)
         .filter((line) => line.length > 0);
+    }
+
+    function isImageFile(file) {
+      const name = file.name.toLowerCase();
+      return file.type === "image/jpeg" || file.type === "image/png" || /\.(jpe?g|png)$/.test(name);
+    }
+
+    function updateModelPlaceholder() {
+      const file = promptFileEl.files[0];
+      modelNameEl.placeholder = file && isImageFile(file) ? IMAGE_MODEL_PLACEHOLDER : TEXT_MODEL_PLACEHOLDER;
     }
 
     function sleep(ms) {
@@ -355,7 +377,7 @@
       return apiMessage ? `HTTP ${response.status}${statusText}: ${apiMessage}` : `HTTP ${response.status}${statusText}`;
     }
 
-    async function sendChatCompletionRequest({ apiUrl, apiKey, systemPrompt, userPrompt, modelName }) {
+    async function sendChatCompletionRequest({ apiUrl, apiKey, messages, modelName }) {
       const headers = {
         "Content-Type": "application/json"
       };
@@ -369,10 +391,7 @@
         headers,
         body: JSON.stringify({
           model: modelName,
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: userPrompt }
-          ]
+          messages
         })
       });
 
@@ -414,13 +433,12 @@
       };
     }
 
-    async function callModel({ apiUrl, apiKey, systemPrompt, userPrompt, modelName, onRetry }) {
+    async function callModel({ apiUrl, apiKey, messages, modelName, onRetry }) {
       for (let attemptIndex = 0; attemptIndex <= MAX_RATE_LIMIT_RETRIES; attemptIndex += 1) {
         const result = await sendChatCompletionRequest({
           apiUrl,
           apiKey,
-          systemPrompt,
-          userPrompt,
+          messages,
           modelName
         });
 
@@ -441,6 +459,25 @@
       }
 
       throw new Error("HTTP 429: Rate limited after retrying.");
+    }
+
+    function buildTextMessages(systemPrompt, userPrompt) {
+      return [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt }
+      ];
+    }
+
+    function buildImageMessages(userText, imageDataUrl) {
+      return [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: userText },
+            { type: "image_url", image_url: { url: imageDataUrl } }
+          ]
+        }
+      ];
     }
 
     function renderResult(row) {
@@ -518,6 +555,92 @@
       URL.revokeObjectURL(url);
     }
 
+    async function runTextBatch({ file, apiUrl, apiKey, modelName }) {
+      const text = await readFileAsText(file);
+      const prompts = getPromptsFromText(text);
+
+      if (prompts.length === 0) {
+        setStatus("The selected file does not contain any prompt lines.", "error");
+        return;
+      }
+
+      appendStatus(`Loaded ${prompts.length} prompt${prompts.length === 1 ? "" : "s"}.`);
+
+      for (let index = 0; index < prompts.length; index += 1) {
+        const rowNumber = index + 1;
+        const input = prompts[index];
+        appendStatus(`Processing row ${rowNumber} of ${prompts.length}...`);
+
+        let responseText;
+        try {
+          responseText = await callModel({
+            apiUrl,
+            apiKey,
+            messages: buildTextMessages(systemPromptEl.value, input),
+            modelName,
+            onRetry: (attemptNumber, maxRetries, delayMs) => {
+              const seconds = Math.round(delayMs / 1000);
+              appendStatus(`Row ${rowNumber} hit HTTP 429. Waiting ${seconds}s before retry ${attemptNumber} of ${maxRetries}...`);
+            }
+          });
+          appendStatus(`Row ${rowNumber} complete.`, "ok");
+        } catch (error) {
+          responseText = error && error.message ? error.message : String(error);
+          appendStatus(`Row ${rowNumber} failed: ${responseText}`, "error");
+        }
+
+        const row = {
+          row_number: rowNumber,
+          input,
+          response: responseText
+        };
+        results.push(row);
+        renderResult(row);
+      }
+
+      appendStatus("Finished. CSV download is ready.", "ok");
+      downloadButtonEl.classList.remove("hidden");
+    }
+
+    async function runImageRequest({ file, apiUrl, apiKey, modelName }) {
+      appendStatus(`Loaded image "${file.name}".`);
+      appendStatus("Processing image...");
+
+      let responseText;
+      try {
+        const imageDataUrl = await readFileAsDataUrl(file);
+        const userText = systemPromptEl.value.trim() ? systemPromptEl.value : DEFAULT_IMAGE_PROMPT;
+
+        const result = await sendChatCompletionRequest({
+          apiUrl,
+          apiKey,
+          messages: buildImageMessages(userText, imageDataUrl),
+          modelName
+        });
+
+        if (!result.ok) {
+          throw new Error(result.errorMessage);
+        }
+
+        responseText = result.content;
+        appendStatus("Image request complete.", "ok");
+      } catch (error) {
+        responseText = error && error.message ? error.message : String(error);
+        appendStatus(`Image request failed: ${responseText}`, "error");
+      }
+
+      const row = {
+        row_number: 1,
+        input: file.name,
+        response: responseText
+      };
+      results.push(row);
+      renderResult(row);
+
+      appendStatus("Finished. CSV download is ready.", "ok");
+      downloadButtonEl.classList.remove("hidden");
+    }
+
     async function runBatch() {
       const file = promptFileEl.files[0];
       const apiUrl = apiUrlEl.value.trim();
@@ -530,7 +653,7 @@
       }
 
       if (!file) {
-        setStatus("Choose a .txt or .csv file before running.", "error");
+        setStatus("Choose a .txt, .csv, .jpg, .jpeg, or .png file before running.", "error");
         return;
       }
 
@@ -541,51 +664,11 @@
       setStatus("");
 
       try {
-        const text = await readFileAsText(file);
-        const prompts = getPromptsFromText(text);
-
-        if (prompts.length === 0) {
-          setStatus("The selected file does not contain any prompt lines.", "error");
-          return;
+        if (isImageFile(file)) {
+          await runImageRequest({ file, apiUrl, apiKey, modelName });
+        } else {
+          await runTextBatch({ file, apiUrl, apiKey, modelName });
         }
-
-        appendStatus(`Loaded ${prompts.length} prompt${prompts.length === 1 ? "" : "s"}.`);
-
-        for (let index = 0; index < prompts.length; index += 1) {
-          const rowNumber = index + 1;
-          const input = prompts[index];
-          appendStatus(`Processing row ${rowNumber} of ${prompts.length}...`);
-
-          let responseText;
-          try {
-            responseText = await callModel({
-              apiUrl,
-              apiKey,
-              systemPrompt: systemPromptEl.value,
-              userPrompt: input,
-              modelName,
-              onRetry: (attemptNumber, maxRetries, delayMs) => {
-                const seconds = Math.round(delayMs / 1000);
-                appendStatus(`Row ${rowNumber} hit HTTP 429. Waiting ${seconds}s before retry ${attemptNumber} of ${maxRetries}...`);
-              }
-            });
-            appendStatus(`Row ${rowNumber} complete.`, "ok");
-          } catch (error) {
-            responseText = error && error.message ? error.message : String(error);
-            appendStatus(`Row ${rowNumber} failed: ${responseText}`, "error");
-          }
-
-          const row = {
-            row_number: rowNumber,
-            input,
-            response: responseText
-          };
-          results.push(row);
-          renderResult(row);
-        }
-
-        appendStatus("Finished. CSV download is ready.", "ok");
-        downloadButtonEl.classList.remove("hidden");
       } catch (error) {
         setStatus(error && error.message ? error.message : String(error), "error");
       } finally {
@@ -595,6 +678,8 @@
 
     runButtonEl.addEventListener("click", runBatch);
     downloadButtonEl.addEventListener("click", downloadCsv);
+    promptFileEl.addEventListener("change", updateModelPlaceholder);
+    updateModelPlaceholder();
 
     if (window.location.protocol === "file:") {
       setStatus("Open this page from a local web server, such as http://localhost:8000/index.html, instead of file:// so browser security rules allow the localhost API request.", "error");
