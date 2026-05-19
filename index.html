@@ -61,13 +61,15 @@
 
     textarea,
     input[type="text"],
+    input[type="password"],
     input[type="file"] {
       width: 100%;
       font: inherit;
     }
 
     textarea,
-    input[type="text"] {
+    input[type="text"],
+    input[type="password"] {
       border: 1px solid var(--border);
       border-radius: 6px;
       color: var(--text);
@@ -83,7 +85,8 @@
     }
 
     textarea:focus,
-    input[type="text"]:focus {
+    input[type="text"]:focus,
+    input[type="password"]:focus {
       border-color: var(--accent);
       box-shadow: 0 0 0 3px rgba(39, 110, 241, 0.14);
     }
@@ -248,8 +251,18 @@
     </div>
 
     <div class="field">
+      <label for="apiUrl">API URL</label>
+      <input id="apiUrl" type="text" value="http://localhost:1234/v1/chat/completions">
+    </div>
+
+    <div class="field">
+      <label for="apiKey">API Key</label>
+      <input id="apiKey" type="password">
+    </div>
+
+    <div class="field">
       <label for="modelName">Model name</label>
-      <input id="modelName" type="text" value="qwen3.5-0.8b">
+      <input id="modelName" type="text" value="qwen3.5-0.8b" placeholder="qwen3.5-0.8b (LM Studio), gemini-2.5-flash (Google AI Studio), meta-llama/llama-3.3-70b-instruct:free (OpenRouter)">
     </div>
 
     <div class="actions">
@@ -265,15 +278,18 @@
   </main>
 
   <script>
-    const API_URL = "http://localhost:1234/v1/chat/completions";
-
     const systemPromptEl = document.getElementById("systemPrompt");
     const promptFileEl = document.getElementById("promptFile");
+    const apiUrlEl = document.getElementById("apiUrl");
+    const apiKeyEl = document.getElementById("apiKey");
     const modelNameEl = document.getElementById("modelName");
     const runButtonEl = document.getElementById("runButton");
     const downloadButtonEl = document.getElementById("downloadButton");
     const statusEl = document.getElementById("status");
     const resultsEl = document.getElementById("results");
+
+    const MAX_RATE_LIMIT_RETRIES = 5;
+    const FALLBACK_RATE_LIMIT_DELAYS_MS = [1000, 2000, 4000, 8000, 12000];
 
     let results = [];
 
@@ -310,12 +326,47 @@
         .filter((line) => line.length > 0);
     }
 
-    async function callModel({ systemPrompt, userPrompt, modelName }) {
-      const response = await fetch(API_URL, {
+    function sleep(ms) {
+      return new Promise((resolve) => {
+        window.setTimeout(resolve, ms);
+      });
+    }
+
+    function getRetryDelayMs(response, attemptIndex) {
+      const retryAfter = response.headers.get("Retry-After");
+      if (retryAfter) {
+        const retryAfterSeconds = Number(retryAfter);
+        if (Number.isFinite(retryAfterSeconds)) {
+          return Math.max(0, retryAfterSeconds * 1000);
+        }
+
+        const retryAfterDate = Date.parse(retryAfter);
+        if (Number.isFinite(retryAfterDate)) {
+          return Math.max(0, retryAfterDate - Date.now());
+        }
+      }
+
+      return FALLBACK_RATE_LIMIT_DELAYS_MS[Math.min(attemptIndex, FALLBACK_RATE_LIMIT_DELAYS_MS.length - 1)];
+    }
+
+    function getApiErrorMessage(response, payload) {
+      const apiMessage = payload && (payload.error && (payload.error.message || payload.error)) || payload && payload.message;
+      const statusText = response.statusText ? ` ${response.statusText}` : "";
+      return apiMessage ? `HTTP ${response.status}${statusText}: ${apiMessage}` : `HTTP ${response.status}${statusText}`;
+    }
+
+    async function sendChatCompletionRequest({ apiUrl, apiKey, systemPrompt, userPrompt, modelName }) {
+      const headers = {
+        "Content-Type": "application/json"
+      };
+
+      if (apiKey) {
+        headers.Authorization = `Bearer ${apiKey}`;
+      }
+
+      const response = await fetch(apiUrl, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
+        headers,
         body: JSON.stringify({
           model: modelName,
           messages: [
@@ -329,12 +380,22 @@
       try {
         payload = await response.json();
       } catch (error) {
-        throw new Error(response.ok ? "The API returned an unreadable JSON response." : `HTTP ${response.status}: ${response.statusText}`);
+        if (response.ok) {
+          throw new Error("The API returned an unreadable JSON response.");
+        }
+        return {
+          ok: false,
+          response,
+          errorMessage: getApiErrorMessage(response, null)
+        };
       }
 
       if (!response.ok) {
-        const apiMessage = payload && (payload.error && (payload.error.message || payload.error)) || payload.message;
-        throw new Error(apiMessage ? `HTTP ${response.status}: ${apiMessage}` : `HTTP ${response.status}: ${response.statusText}`);
+        return {
+          ok: false,
+          response,
+          errorMessage: getApiErrorMessage(response, payload)
+        };
       }
 
       const content = payload &&
@@ -347,7 +408,39 @@
         throw new Error("The API response did not include choices[0].message.content.");
       }
 
-      return content;
+      return {
+        ok: true,
+        content
+      };
+    }
+
+    async function callModel({ apiUrl, apiKey, systemPrompt, userPrompt, modelName, onRetry }) {
+      for (let attemptIndex = 0; attemptIndex <= MAX_RATE_LIMIT_RETRIES; attemptIndex += 1) {
+        const result = await sendChatCompletionRequest({
+          apiUrl,
+          apiKey,
+          systemPrompt,
+          userPrompt,
+          modelName
+        });
+
+        if (result.ok) {
+          return result.content;
+        }
+
+        const canRetry = result.response.status === 429 && attemptIndex < MAX_RATE_LIMIT_RETRIES;
+        if (!canRetry) {
+          throw new Error(result.errorMessage);
+        }
+
+        const delayMs = getRetryDelayMs(result.response, attemptIndex);
+        if (onRetry) {
+          onRetry(attemptIndex + 1, MAX_RATE_LIMIT_RETRIES, delayMs);
+        }
+        await sleep(delayMs);
+      }
+
+      throw new Error("HTTP 429: Rate limited after retrying.");
     }
 
     function renderResult(row) {
@@ -427,7 +520,14 @@
 
     async function runBatch() {
       const file = promptFileEl.files[0];
+      const apiUrl = apiUrlEl.value.trim();
+      const apiKey = apiKeyEl.value.trim();
       const modelName = modelNameEl.value.trim() || "qwen3.5-0.8b";
+
+      if (!apiUrl) {
+        setStatus("Enter an API URL before running.", "error");
+        return;
+      }
 
       if (!file) {
         setStatus("Choose a .txt or .csv file before running.", "error");
@@ -459,9 +559,15 @@
           let responseText;
           try {
             responseText = await callModel({
+              apiUrl,
+              apiKey,
               systemPrompt: systemPromptEl.value,
               userPrompt: input,
-              modelName
+              modelName,
+              onRetry: (attemptNumber, maxRetries, delayMs) => {
+                const seconds = Math.round(delayMs / 1000);
+                appendStatus(`Row ${rowNumber} hit HTTP 429. Waiting ${seconds}s before retry ${attemptNumber} of ${maxRetries}...`);
+              }
             });
             appendStatus(`Row ${rowNumber} complete.`, "ok");
           } catch (error) {
