@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LLM batch caller</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f6f7f9;
+      --panel: #ffffff;
+      --text: #17202a;
+      --muted: #617080;
+      --border: #d9e0e7;
+      --accent: #276ef1;
+      --accent-dark: #174ea6;
+      --error: #b42318;
+      --success: #087443;
+      --shadow: 0 18px 45px rgba(30, 41, 59, 0.08);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.5;
+    }
+
+    main {
+      width: min(100% - 32px, 720px);
+      margin: 48px auto;
+      padding: 32px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: var(--shadow);
+    }
+
+    h1 {
+      margin: 0 0 28px;
+      font-size: 2rem;
+      line-height: 1.2;
+      letter-spacing: 0;
+    }
+
+    .field {
+      display: grid;
+      gap: 8px;
+      margin-bottom: 22px;
+    }
+
+    label {
+      font-weight: 650;
+    }
+
+    textarea,
+    input[type="text"],
+    input[type="file"] {
+      width: 100%;
+      font: inherit;
+    }
+
+    textarea,
+    input[type="text"] {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text);
+      background: #ffffff;
+      padding: 11px 12px;
+      outline: none;
+      transition: border-color 140ms ease, box-shadow 140ms ease;
+    }
+
+    textarea {
+      min-height: 130px;
+      resize: vertical;
+    }
+
+    textarea:focus,
+    input[type="text"]:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(39, 110, 241, 0.14);
+    }
+
+    input[type="file"] {
+      padding: 10px;
+      border: 1px dashed #aab6c4;
+      border-radius: 6px;
+      background: #fbfcfe;
+      color: var(--muted);
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      margin: 26px 0;
+    }
+
+    button {
+      appearance: none;
+      border: 0;
+      border-radius: 6px;
+      padding: 10px 16px;
+      color: #ffffff;
+      background: var(--accent);
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 140ms ease, transform 140ms ease;
+    }
+
+    button:hover:not(:disabled) {
+      background: var(--accent-dark);
+    }
+
+    button:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    button:disabled {
+      cursor: not-allowed;
+      opacity: 0.58;
+    }
+
+    .secondary {
+      background: #111827;
+    }
+
+    .secondary:hover:not(:disabled) {
+      background: #374151;
+    }
+
+    .hidden {
+      display: none;
+    }
+
+    .section-title {
+      margin: 30px 0 10px;
+      font-size: 1.05rem;
+    }
+
+    #status {
+      min-height: 52px;
+      padding: 14px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #fbfcfe;
+      color: var(--muted);
+      white-space: pre-wrap;
+    }
+
+    #status.ok,
+    #status .ok {
+      color: var(--success);
+    }
+
+    #status.error,
+    #status .error {
+      color: var(--error);
+    }
+
+    #results {
+      display: grid;
+      gap: 14px;
+    }
+
+    .result {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      background: #ffffff;
+    }
+
+    .result-header {
+      padding: 10px 12px;
+      background: #edf2f7;
+      color: var(--muted);
+      font-size: 0.92rem;
+      font-weight: 700;
+    }
+
+    .result-body {
+      display: grid;
+      gap: 0;
+    }
+
+    .result-section {
+      padding: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .result-label {
+      margin-bottom: 6px;
+      color: var(--muted);
+      font-size: 0.82rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .result-text {
+      margin: 0;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    @media (max-width: 560px) {
+      main {
+        width: min(100% - 20px, 720px);
+        margin: 20px auto;
+        padding: 22px;
+      }
+
+      h1 {
+        font-size: 1.65rem;
+      }
+
+      .actions {
+        align-items: stretch;
+      }
+
+      button {
+        width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>LLM batch caller</h1>
+
+    <div class="field">
+      <label for="systemPrompt">System prompt</label>
+      <textarea id="systemPrompt" placeholder="You are a helpful assistant."></textarea>
+    </div>
+
+    <div class="field">
+      <label for="promptFile">Prompt file</label>
+      <input id="promptFile" type="file" accept=".txt,.csv,text/plain,text/csv">
+    </div>
+
+    <div class="field">
+      <label for="modelName">Model name</label>
+      <input id="modelName" type="text" value="qwen3.5-0.8b">
+    </div>
+
+    <div class="actions">
+      <button id="runButton" type="button">Run</button>
+      <button id="downloadButton" class="secondary hidden" type="button">Download CSV</button>
+    </div>
+
+    <h2 class="section-title">Status</h2>
+    <div id="status" aria-live="polite">Ready.</div>
+
+    <h2 class="section-title">Results</h2>
+    <div id="results"></div>
+  </main>
+
+  <script>
+    const API_URL = "http://localhost:1234/v1/chat/completions";
+
+    const systemPromptEl = document.getElementById("systemPrompt");
+    const promptFileEl = document.getElementById("promptFile");
+    const modelNameEl = document.getElementById("modelName");
+    const runButtonEl = document.getElementById("runButton");
+    const downloadButtonEl = document.getElementById("downloadButton");
+    const statusEl = document.getElementById("status");
+    const resultsEl = document.getElementById("results");
+
+    let results = [];
+
+    function setStatus(message, className) {
+      statusEl.textContent = message;
+      statusEl.className = className || "";
+    }
+
+    function appendStatus(message, className) {
+      const line = document.createElement("div");
+      if (className) {
+        line.className = className;
+      }
+      line.textContent = message;
+      if (statusEl.textContent === "Ready.") {
+        statusEl.textContent = "";
+      }
+      statusEl.appendChild(line);
+    }
+
+    function readFileAsText(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Could not read the selected file."));
+        reader.readAsText(file);
+      });
+    }
+
+    function getPromptsFromText(text) {
+      return text
+        .split(/\n/)
+        .map((line) => line.endsWith("\r") ? line.slice(0, -1) : line)
+        .filter((line) => line.length > 0);
+    }
+
+    async function callModel({ systemPrompt, userPrompt, modelName }) {
+      const response = await fetch(API_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          model: modelName,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userPrompt }
+          ]
+        })
+      });
+
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch (error) {
+        throw new Error(response.ok ? "The API returned an unreadable JSON response." : `HTTP ${response.status}: ${response.statusText}`);
+      }
+
+      if (!response.ok) {
+        const apiMessage = payload && (payload.error && (payload.error.message || payload.error)) || payload.message;
+        throw new Error(apiMessage ? `HTTP ${response.status}: ${apiMessage}` : `HTTP ${response.status}: ${response.statusText}`);
+      }
+
+      const content = payload &&
+        payload.choices &&
+        payload.choices[0] &&
+        payload.choices[0].message &&
+        payload.choices[0].message.content;
+
+      if (typeof content !== "string") {
+        throw new Error("The API response did not include choices[0].message.content.");
+      }
+
+      return content;
+    }
+
+    function renderResult(row) {
+      const item = document.createElement("article");
+      item.className = "result";
+
+      const header = document.createElement("div");
+      header.className = "result-header";
+      header.textContent = `Row ${row.row_number}`;
+
+      const body = document.createElement("div");
+      body.className = "result-body";
+
+      const inputSection = document.createElement("div");
+      inputSection.className = "result-section";
+
+      const inputLabel = document.createElement("div");
+      inputLabel.className = "result-label";
+      inputLabel.textContent = "Input";
+
+      const inputText = document.createElement("p");
+      inputText.className = "result-text";
+      inputText.textContent = row.input;
+
+      inputSection.append(inputLabel, inputText);
+
+      const responseSection = document.createElement("div");
+      responseSection.className = "result-section";
+
+      const responseLabel = document.createElement("div");
+      responseLabel.className = "result-label";
+      responseLabel.textContent = "Response";
+
+      const responseText = document.createElement("p");
+      responseText.className = "result-text";
+      responseText.textContent = row.response;
+
+      responseSection.append(responseLabel, responseText);
+      body.append(inputSection, responseSection);
+      item.append(header, body);
+      resultsEl.appendChild(item);
+    }
+
+    function escapeCsvField(value) {
+      const text = String(value == null ? "" : value);
+      if (/[",\n\r]/.test(text)) {
+        return `"${text.replace(/"/g, '""')}"`;
+      }
+      return text;
+    }
+
+    function buildCsv(rows) {
+      const header = ["row_number", "input", "response"];
+      const lines = [
+        header.join(","),
+        ...rows.map((row) => [
+          row.row_number,
+          escapeCsvField(row.input),
+          escapeCsvField(row.response)
+        ].join(","))
+      ];
+      return lines.join("\n");
+    }
+
+    function downloadCsv() {
+      const csv = buildCsv(results);
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "results.csv";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    async function runBatch() {
+      const file = promptFileEl.files[0];
+      const modelName = modelNameEl.value.trim() || "qwen3.5-0.8b";
+
+      if (!file) {
+        setStatus("Choose a .txt or .csv file before running.", "error");
+        return;
+      }
+
+      runButtonEl.disabled = true;
+      downloadButtonEl.classList.add("hidden");
+      results = [];
+      resultsEl.textContent = "";
+      setStatus("");
+
+      try {
+        const text = await readFileAsText(file);
+        const prompts = getPromptsFromText(text);
+
+        if (prompts.length === 0) {
+          setStatus("The selected file does not contain any prompt lines.", "error");
+          return;
+        }
+
+        appendStatus(`Loaded ${prompts.length} prompt${prompts.length === 1 ? "" : "s"}.`);
+
+        for (let index = 0; index < prompts.length; index += 1) {
+          const rowNumber = index + 1;
+          const input = prompts[index];
+          appendStatus(`Processing row ${rowNumber} of ${prompts.length}...`);
+
+          let responseText;
+          try {
+            responseText = await callModel({
+              systemPrompt: systemPromptEl.value,
+              userPrompt: input,
+              modelName
+            });
+            appendStatus(`Row ${rowNumber} complete.`, "ok");
+          } catch (error) {
+            responseText = error && error.message ? error.message : String(error);
+            appendStatus(`Row ${rowNumber} failed: ${responseText}`, "error");
+          }
+
+          const row = {
+            row_number: rowNumber,
+            input,
+            response: responseText
+          };
+          results.push(row);
+          renderResult(row);
+        }
+
+        appendStatus("Finished. CSV download is ready.", "ok");
+        downloadButtonEl.classList.remove("hidden");
+      } catch (error) {
+        setStatus(error && error.message ? error.message : String(error), "error");
+      } finally {
+        runButtonEl.disabled = false;
+      }
+    }
+
+    runButtonEl.addEventListener("click", runBatch);
+    downloadButtonEl.addEventListener("click", downloadCsv);
+
+    if (window.location.protocol === "file:") {
+      setStatus("Open this page from a local web server, such as http://localhost:8000/index.html, instead of file:// so browser security rules allow the localhost API request.", "error");
+    }
+  </script>
+</body>
+</html>
